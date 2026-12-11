@@ -86,6 +86,13 @@ textarea{width:100%;min-height:150px;border:1px solid var(--line);border-radius:
 .mist{margin:6px 0;padding:8px 10px;border-radius:10px;background:var(--bad-soft);font-size:16px}
 .mist i{color:var(--it)}
 .res{font-size:44px;font-weight:700;text-align:center;margin:10px 0 0}
+.w-ru{font-size:26px;text-align:center;padding:22px 8px 6px}
+.w-hint{text-align:center;color:var(--muted);font-size:15px;margin-bottom:4px}
+input.w-in{font-size:22px;text-align:center;color:var(--it);font-style:italic}
+input.w-in:disabled{opacity:1;-webkit-text-fill-color:var(--it)}
+.fb.mid{background:var(--acc-soft)}
+.diff{background:var(--ok-soft);color:var(--ok);font-weight:700;border-radius:4px;padding:0 1px}
+.w-ans{font-size:22px;color:var(--it);font-style:italic}
 input[type=text]{display:block;width:100%;margin:8px 0;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--fg);padding:12px;font:inherit;font-size:17px}
 .why{margin-top:10px}
 footer{margin-top:28px;color:var(--muted);font-size:12px;text-align:center}
@@ -100,7 +107,7 @@ footer{margin-top:28px;color:var(--muted);font-size:12px;text-align:center}
 
 /* ================= Константы ================= */
 var E = window.Engine;
-var VERSION = '2.0';
+var VERSION = '2.1';
 var BUILTIN_PACKS = ['packs/preposizioni.json'];   // встроенные пакеты (кэшируются service worker'ом)
 var CAT = E.TOPICS, CAT_LOW = E.TOPIC_LOW, CAT_KEYS = E.TOPIC_KEYS;
 var CATALOG = {items: [], byKey: {}, packs: [], rejected: []};
@@ -172,7 +179,7 @@ function countType(type) {
   return CATALOG.items.filter(function (x) { return x.type === type && E.isActive(S, x); }).length;
 }
 function backBar(fn) { return h('div', {class: 'top'}, h('button', {class: 'back', onclick: fn || home}, '‹ Домой'), h('span')); }
-function itemText(x) { return x.type === 'gap' ? E.fill(x.q, x.answer) : x.front + ' → ' + x.back; }
+function itemText(x) { return x.type === 'gap' ? E.fill(x.q, x.answer) : x.type === 'write' ? x.ru + ' → ' + x.answers[0] : x.front + ' → ' + x.back; }
 
 /* ================= Главный экран ================= */
 function reviewCount() {
@@ -214,6 +221,8 @@ function home() {
       'Вопросы', h('small', null, S.settings.size + ' штук · выбери предлог')),
     h('button', {class: 'big alt', onclick: function () { startSession('card'); }},
       'Карточки', h('small', null, S.settings.size + ' штук · блоки «слово + предлог»')),
+    countType('write') ? h('button', {class: 'big alt', 'data-role': 'write', onclick: function () { startSession('write'); }},
+      'Написать', h('small', null, S.settings.size + ' штук · пишешь ответ по-итальянски')) : null,
     rev ? h('button', {class: 'big alt', 'data-role': 'review', onclick: startReview},
       'Разбор недели', h('small', null, 'ошибки за 7 дней · пунктов: ' + rev)) : null,
     dueCount ? h('div', {class: 'note'}, 'К повторению сегодня: ' + dueCount) : null,
@@ -229,7 +238,7 @@ function home() {
       h('button', {class: 'link', 'data-role': 'journal', onclick: function () { journalView(0); }}, 'Журнал для Obsidian'),
       h('button', {class: 'link', onclick: backupView}, 'Резервная копия'),
       h('button', {class: 'link', onclick: settingsView}, 'Настройки')),
-    h('footer', null, 'v' + VERSION + ' · вопросов: ' + countType('gap') + ' · карточек: ' + countType('card'))
+    h('footer', null, 'v' + VERSION + ' · вопросов: ' + countType('gap') + ' · карточек: ' + countType('card') + ' · написать: ' + countType('write'))
   );
   show(root);
 }
@@ -260,7 +269,7 @@ function beginSession(mode, q) {
 function step() {
   if (ses.i >= ses.list.length) return finish();
   var e = ses.list[ses.i];
-  if (e.it.type === 'gap') renderQuiz(e); else renderCard(e);
+  if (e.it.type === 'gap') renderQuiz(e); else if (e.it.type === 'write') renderWrite(e); else renderCard(e);
 }
 function topBar() {
   var e = ses.list[ses.i];
@@ -361,9 +370,67 @@ function renderCard(entry) {
   show(h('div', null, topBar(), front));
 }
 
+/* «Написать» (2.1, Д-404): русское слово или выражение → она пишет по-итальянски. Правила проверки — E.checkWrite:
+ * ударения не обязательны (засчитано, правильное написание показано), опечатку в одну букву решает она сама, артикль — часть ответа. */
+function diffMarks(right, typed) {
+  // подсветка в правильном ответе того места, где он расходится с набранным (общее начало и общий конец не подсвечиваются)
+  var a = right, b = E.normAnswer(typed), la = E.stripAccents(a.toLowerCase()), lb = E.stripAccents(b), i = 0, j = 0;
+  while (i < la.length && i < lb.length && la[i] === lb[i]) i++;
+  while (j < la.length - i && j < lb.length - i && la[la.length - 1 - j] === lb[lb.length - 1 - j]) j++;
+  var mid = a.slice(i, a.length - j);
+  return [a.slice(0, i), mid ? h('span', {class: 'diff'}, mid) : h('span', {class: 'diff'}, '‸'), a.slice(a.length - j)];
+}
+function renderWrite(entry) {
+  var it = entry.it, answered = false;
+  var fb = h('div');
+  var inp = h('input', {type: 'text', class: 'w-in', 'data-role': 'w-input', lang: 'it', autocapitalize: 'off', autocorrect: 'off', autocomplete: 'off',
+    spellcheck: 'false', enterkeyhint: 'done', placeholder: 'по-итальянски', onkeydown: function (e) { if (e.key === 'Enter') { e.preventDefault(); submit(); } }});
+  var checkBtn = h('button', {class: 'big', 'data-role': 'w-check', onclick: function () { submit(); }}, 'Проверить');
+  var dk = h('button', {class: 'ghost', 'data-role': 'w-dontknow', onclick: function () { done(false, null, {res: 'wrong', answer: it.answers[0]}); }}, 'Не знаю');
+  var others = function (ans) { var o = it.answers.filter(function (a) { return a !== ans; }); return o.length ? h('div', {class: 'note'}, 'Можно и так: ' + o.join(' · ')) : null; };
+  function submit() {
+    if (answered) return;
+    var r = E.checkWrite(it, inp.value);
+    if (r.res === 'empty') { inp.focus(); return; }
+    answered = true; inp.disabled = true; checkBtn.style.display = 'none'; dk.style.display = 'none';
+    if (r.res === 'typo') {
+      fb.replaceChildren(h('div', {class: 'fb mid', 'data-role': 'w-typo'},
+        h('b', null, 'Почти! Правильно:'), h('div', {class: 'w-ans'}, diffMarks(r.answer, inp.value)),
+        h('div', {class: 'note', style: 'margin-top:6px'}, 'Ты написала: ' + inp.value.trim() + '. Это опечатка или ошибка?')),
+        h('div', {class: 'two'},
+          h('button', {class: 'no', 'data-role': 'w-mistake', onclick: function () { done(false, inp.value.trim(), r); }}, 'Ошибка'),
+          h('button', {class: 'yes', 'data-role': 'w-typo-ok', onclick: function () { done(true, inp.value.trim(), r, 'typo'); }}, 'Опечатка')));
+      return;
+    }
+    done(r.res === 'ok' || r.res === 'accent', inp.value.trim(), r);
+  }
+  function done(ok, typed, r, how) {
+    answered = true; inp.disabled = true; checkBtn.style.display = 'none'; dk.style.display = 'none';
+    var ev = afterAnswer(entry, ok, typed);
+    var head = ok
+      ? (r.res === 'accent' ? '✓ Верно, только ударение так:' : how === 'typo' ? '✓ Засчитано как опечатка. Правильно:' : '✓ Верно')
+      : (typed == null ? '✗ Правильно так:' : '✗ Нужно:');
+    var showAns = !(ok && r.res === 'ok');
+    fb.replaceChildren.apply(fb, [h('div', {class: 'fb ' + (ok ? 'good' : 'bad'), 'data-role': 'w-fb', 'data-res': ok ? (how || r.res) : 'wrong'},
+      h('b', null, head),
+      showAns ? h('div', {class: 'w-ans'}, r.answer) : null,
+      (!ok && typed) ? h('div', {class: 'note'}, 'Ты написала: ' + typed) : null,
+      others(r.answer),
+      it.example ? h('div', {class: 'note', style: 'margin-top:6px'}, it.example) : null),
+      (!ok && ev && it.topic !== 'other') ? whyRow(ev) : null,   // причины «Почему?» — про предлоги; у слов (тема «другое») не спрашиваем
+      h('button', {class: 'big', id: 'next', onclick: function () { ses.i++; step(); }}, 'Дальше'),
+      flagButtons(it)].filter(Boolean));
+    var n = document.getElementById('next'); if (n) n.scrollIntoView({block: 'nearest'});
+  }
+  show(h('div', null, topBar(),
+    h('div', {class: 'card'}, h('div', {class: 'w-ru', 'data-role': 'w-ru'}, it.ru), it.hint ? h('div', {class: 'w-hint'}, it.hint) : null,
+      inp, checkBtn, dk, fb)));
+  try { inp.focus(); } catch (e) {}
+}
+
 function finish() {
   var s = ses; ses = null;
-  S.sessions.push({d: today(), mode: s.mode === 'gap' ? 'quiz' : s.mode === 'card' ? 'cards' : 'review', n: s.total, ok: s.ok});
+  S.sessions.push({d: today(), mode: s.mode === 'gap' ? 'quiz' : s.mode === 'card' ? 'cards' : s.mode === 'write' ? 'write' : 'review', n: s.total, ok: s.ok});
   save();
   var uniq = [];
   s.wrong.forEach(function (x) { if (uniq.indexOf(x) < 0) uniq.push(x); });
@@ -375,6 +442,7 @@ function finish() {
     uniq.map(function (x) {
       return h('div', {class: 'mist'}, x.type === 'gap'
         ? [h('i', null, E.fill(x.q, x.answer)), h('div', {class: 'note'}, x.why)]
+        : x.type === 'write' ? [x.ru + ' → ', h('i', null, x.answers[0])]
         : [x.front + ' → ', h('i', null, x.back)]);
     }),
     h('button', {class: 'big', onclick: function () { if (s.mode === 'review') startReview(); else startSession(s.mode); }}, 'Ещё подход'),
@@ -401,6 +469,7 @@ function errorsView(flash) {
       var it = r.it;
       var main = it.type === 'gap'
         ? ['Было: ' + (r.ch == null ? 'не знала' : '«' + E.fill(it.q, r.ch) + '»'), ' → Надо: «' + E.fill(it.q, it.answer) + '»']
+        : it.type === 'write' ? [it.ru + ': было ' + (r.ch == null || r.ch === '' ? '«не знала»' : '«' + r.ch + '»') + ' → надо ', h('i', null, it.answers[0])]
         : [it.front + ' → ', h('i', null, it.back)];
       return h('div', {class: 'mist', 'data-role': 'err'}, h('div', null, main),
         h('div', {class: 'note'}, why(r.cat) + (r.why ? ' (причина)' : ' (тема)') + ' · ошибок: ' + r.miss + (r.active ? '' : ' · убрано из занятий')));

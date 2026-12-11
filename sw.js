@@ -1,7 +1,7 @@
 /* Service worker: даёт работу без интернета.
  * Стратегия: сначала сеть (чтобы новые вопросы и пакеты подтягивались), при отсутствии сети: копия из кэша.
  * Меняешь список файлов или хочешь сбросить кэш у всех — увеличь номер в CACHE. */
-var CACHE = 'preposizioni-v2-3';
+var CACHE = 'preposizioni-v2-4';   // 2.1: упражнение «Написать»
 var FILES = ['./', 'index.html', 'engine.js', 'packs/preposizioni.json', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', function (e) {

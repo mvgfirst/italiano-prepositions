@@ -19,7 +19,8 @@ E.MASTERED_BOX = 4;
 E.TOPICS = {place: 'Место', time: 'Время', verb: 'Глагол + предлог', art: 'Слияния', other: 'Другое'};
 E.TOPIC_LOW = {place: 'место', time: 'время', verb: 'глагол', art: 'слияние', other: 'другое'};
 E.TOPIC_KEYS = ['place', 'time', 'verb', 'art', 'other'];
-E.TYPES = ['gap', 'card'];               // gap — «вставь пропуск», card — карточка «слово + предлог»
+E.TYPES = ['gap', 'card', 'write'];      // gap — «вставь пропуск», card — карточка «слово + предлог», write — «напиши по-итальянски» (2.1)
+E.WRITE_SUFFIX = '~w';                   // пункт «написать», сделанный из карточки: ключ <packId>:<id карточки>~w (своя статистика)
 E.KEEP_DAYS = 180;                       // сколько дней хранить события и подходы
 E.ORIGINS = ['text', 'generated'];       // откуда пункт: из настоящего текста / сгенерирован
 E.CHECKS = ['none', 'auto'];             // проверен ли автоматически
@@ -56,7 +57,7 @@ E.validatePack = function (p) {
   p.items.forEach(function (x, i) {
     var id = x && x.id, w = 'пункт ' + (isStr(id) ? id : '#' + i) + ': ';
     if (!x || typeof x !== 'object') { err.push(w + 'не объект'); return; }
-    if (!isStr(id) || id.indexOf(':') >= 0) { err.push(w + 'id должен быть строкой без «:»'); return; }
+    if (!isStr(id) || id.indexOf(':') >= 0 || id.indexOf('~') >= 0) { err.push(w + 'id должен быть строкой без «:» и «~»'); return; }
     if (ids[id]) err.push(w + 'повторяется id'); ids[id] = true;
     if (E.TYPES.indexOf(x.type) < 0) { err.push(w + 'неизвестный type ' + x.type); return; }
     if (!E.TOPICS[x.topic]) err.push(w + 'неизвестный topic ' + x.topic);
@@ -71,11 +72,40 @@ E.validatePack = function (p) {
         if (x.options.filter(function (o, k) { return x.options.indexOf(o) !== k; }).length) err.push(w + 'повторяются варианты');
         if (x.options.indexOf(x.answer) < 0) err.push(w + 'правильного ответа нет среди вариантов');
       }
+    } else if (x.type === 'write') {
+      if (!isStr(x.ru)) err.push(w + 'пустое поле ru');
+      if (!Array.isArray(x.answers) || !x.answers.length) err.push(w + 'answers: нужен непустой список допустимых ответов');
+      else {
+        if (x.answers.some(function (a) { return !isStr(a) || !E.normAnswer(a); })) err.push(w + 'пустой ответ в answers');
+        var na = x.answers.map(E.normAnswer);
+        if (na.filter(function (a, k) { return na.indexOf(a) !== k; }).length) err.push(w + 'повторяются ответы в answers');
+      }
+      if (x.example !== undefined && typeof x.example !== 'string') err.push(w + 'example должен быть строкой');
+      if (x.hint !== undefined && typeof x.hint !== 'string') err.push(w + 'hint должен быть строкой');
     } else {
       if (!isStr(x.front) || !isStr(x.back) || !isStr(x.example)) err.push(w + 'пустое поле front/back/example');
     }
   });
   return err;
+};
+
+/* Пункт «написать» из карточки: лицевая сторона — задание, обратная — ответ. В обратной стороне бывают пометки:
+ * «(= fra due giorni)» — второй допустимый ответ; прочие скобки («(без предлога)», «(a fare)») — подсказка, не часть ответа;
+ * запятая — равноправные варианты («dire bugie, mentire»). Возвращает пункт каталога (без key/packId — их ставит buildCatalog). */
+E.writeFromCard = function (x) {
+  var back = x.back, alt = [], notes = [];
+  back = back.replace(/\(([^)]*)\)/g, function (m, inner) {
+    inner = inner.trim();
+    if (/^=/.test(inner)) alt.push(inner.replace(/^=\s*/, '')); else notes.push(inner);
+    return ' ';
+  });
+  var main = back.split(',').map(function (a) { return a.replace(/\s+/g, ' ').trim(); }).filter(Boolean);
+  var answers = [];
+  main.concat(alt).forEach(function (a) { if (a && answers.map(E.normAnswer).indexOf(E.normAnswer(a)) < 0) answers.push(a); });
+  if (!answers.length) answers = [x.back];
+  var it = {id: x.id + E.WRITE_SUFFIX, type: 'write', topic: x.topic, ru: x.front, answers: answers, example: x.example, retired: !!x.retired, fromCard: true, trust: x.trust};
+  if (notes.length) it.hint = notes.join('; ');
+  return it;
 };
 
 /* Каталог: плоский список активных пакетов. Пункт получает key = packId:id.
@@ -93,6 +123,13 @@ E.buildCatalog = function (packs) {
     cat.packs.push({packId: pid, version: p.version, title: p.title, level: p.level || '', source: p.source || '', license: p.license || '', count: p.items.length});
     p.items.forEach(function (x) {
       var it = Object.assign({}, x, {key: pid + ':' + x.id, packId: pid, retired: !!x.retired});
+      cat.items.push(it); cat.byKey[it.key] = it;
+    });
+    // Каждая карточка годится и для упражнения «написать»: отдельный пункт со своей статистикой (решение Василия 11.12, Д-404)
+    p.items.forEach(function (x) {
+      if (x.type !== 'card') return;
+      var w = E.writeFromCard(x);
+      var it = Object.assign(w, {key: pid + ':' + w.id, packId: pid});
       cat.items.push(it); cat.byKey[it.key] = it;
     });
   });
@@ -128,7 +165,10 @@ E.checkPackUpgrade = function (oldP, newP) {
     var n = nm[o.id];
     if (!n) { errors.push(o.id + ': пункта нет в новой версии (удалять нельзя, статистика пропадёт; поставьте retired: true)'); return; }
     if (n.type !== o.type) { errors.push(o.id + ': сменился type (' + o.type + ' → ' + n.type + '), нужен новый id'); return; }
-    if (o.type === 'gap') {
+    if (o.type === 'write') {
+      if (E.normAnswer(n.answers[0]) !== E.normAnswer(o.answers[0])) errors.push(o.id + ': изменился главный ответ («' + o.answers[0] + '» → «' + n.answers[0] + '»), нужен новый id');
+      else if (n.ru !== o.ru) warnings.push(o.id + ': изменено задание при том же ответе (допустимо только для правки опечатки)');
+    } else if (o.type === 'gap') {
       if (n.answer !== o.answer) errors.push(o.id + ': изменился правильный ответ («' + o.answer + '» → «' + n.answer + '»), нужен новый id');
       else if (n.q !== o.q || n.ru !== o.ru) warnings.push(o.id + ': изменён текст вопроса при том же ответе (допустимо только для правки опечатки)');
     } else {
@@ -507,6 +547,47 @@ E.accByTopic = function (catalog, state, daysBack, today) {
   return r;
 };
 
+/* ================= Проверка написанного ответа (вид «написать», 2.1) =================
+ * Правила (Василий 11.12, Д-404): регистр, пробелы, точка в конце и вид апострофа не важны; ударения не обязательны — ответ засчитывается,
+ * правильное написание показывается; опечатку в одну букву решает сама Мариночка («опечатка» / «ошибка»); артикль требуется (он часть ответа). */
+E.normAnswer = function (s) {
+  return String(s == null ? '' : s).normalize('NFC').toLowerCase()
+    .replace(/[\u2019\u2018\u02bc\u0060\u00b4]/g, "'")       // ’ ‘ ʼ ` ´ → '
+    .replace(/[\u00a0\s]+/g, ' ')
+    .replace(/\s*'\s*/g, "'")                                  // «l' amico» → «l'amico»
+    .replace(/^[\s.,!?;:«»"]+|[\s.,!?;:«»"]+$/g, '')
+    .trim();
+};
+E.stripAccents = function (s) { return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC'); };
+/* Расстояние: вставка, удаление, замена или перестановка соседних букв — по одной правке (Дамерау — Левенштейн, «оптимальное выравнивание»). */
+E.editDistance = function (a, b) {
+  var n = a.length, m = b.length, d = [], i, j;
+  for (i = 0; i <= n; i++) { d[i] = [i]; }
+  for (j = 0; j <= m; j++) d[0][j] = j;
+  for (i = 1; i <= n; i++) for (j = 1; j <= m; j++) {
+    var c = a[i - 1] === b[j - 1] ? 0 : 1;
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + c);
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+  }
+  return d[n][m];
+};
+E.TYPO_MIN_LEN = 4;                      // в словах короче опечатку не предлагаем: «il» и «lo» — разные ответы, а не опечатка (моё значение)
+/* Возвращает {res, answer}: res — 'ok' (точно), 'accent' (верно, но ударения другие — засчитывается), 'typo' (одна правка — решает она),
+ * 'wrong', 'empty'. answer — допустимый ответ, с которым совпало (для 'wrong' — главный ответ). */
+E.checkWrite = function (it, typed) {
+  var t = E.normAnswer(typed), list = it.answers || [];
+  if (!t) return {res: 'empty', answer: list[0]};
+  var i, a;
+  for (i = 0; i < list.length; i++) if (E.normAnswer(list[i]) === t) return {res: 'ok', answer: list[i]};
+  var ts = E.stripAccents(t);
+  for (i = 0; i < list.length; i++) if (E.stripAccents(E.normAnswer(list[i])) === ts) return {res: 'accent', answer: list[i]};
+  for (i = 0; i < list.length; i++) {
+    a = E.stripAccents(E.normAnswer(list[i]));
+    if (a.replace(/ /g, '').length >= E.TYPO_MIN_LEN && E.editDistance(a, ts) === 1) return {res: 'typo', answer: list[i]};
+  }
+  return {res: 'wrong', answer: list[0]};
+};
+
 /* ================= Текст ================= */
 E.fill = function (q, opt) {
   if (opt === '—') return q.replace(/ ?___/, '').replace(/\s+/g, ' ').trim();
@@ -522,7 +603,7 @@ E.fill = function (q, opt) {
  * даёт файл с тем же именем и заменяет прежний), поэтому в нём нет её собственных заметок: они остаются в «Журнал/ГГГГ-Wнн.md».
  * Поля Dataview: страничные — в YAML-шапке (week, sessions, answers, correct, acc, errors, lesson_errors); построчные — в конце строк списка в виде [ключ:: значение]. */
 E.JOURNAL_FOLDER = 'Итальянский/Журнал/Тренажёр';
-E.MODE_RU = {quiz: 'вопросы', cards: 'карточки', review: 'разбор'};
+E.MODE_RU = {quiz: 'вопросы', cards: 'карточки', write: 'написать', review: 'разбор'};
 E.MAX_JOURNAL_ERRORS = 60;               // предел строк «ошибок недели» в одном файле (моё значение)
 
 /* Неделя ISO по смещению: 0 — текущая, -1 — прошлая и т. д. Возвращает {week, from (понедельник), to (воскресенье или сегодня для текущей недели), days}.
@@ -584,6 +665,8 @@ E.journalMd = function (catalog, state, range, exportedOn) {
       if (it.type === 'gap') {
         var was = r.ch == null ? 'не знала' : '«' + T(E.fill(it.q, r.ch)) + '»';
         line += 'Было: ' + was + ' → Надо: «' + T(E.fill(it.q, it.answer)) + '» · Почему: ' + T(it.why);
+      } else if (it.type === 'write') {
+        line += 'Написать: «' + T(it.ru) + '» → Надо: «' + T(it.answers[0]) + '» · Было: ' + (r.ch == null || r.ch === '' ? 'не знала' : '«' + T(r.ch) + '»');
       } else {
         line += 'Карточка: «' + T(it.front) + '» → «' + T(it.back) + '» · Пример: ' + T(it.example);
       }
