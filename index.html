@@ -107,7 +107,7 @@ footer{margin-top:28px;color:var(--muted);font-size:12px;text-align:center}
 
 /* ================= Константы ================= */
 var E = window.Engine;
-var VERSION = '2.1';
+var VERSION = '2.2';
 var BUILTIN_PACKS = ['packs/preposizioni.json'];   // встроенные пакеты (кэшируются service worker'ом)
 var CAT = E.TOPICS, CAT_LOW = E.TOPIC_LOW, CAT_KEYS = E.TOPIC_KEYS;
 var CATALOG = {items: [], byKey: {}, packs: [], rejected: []};
@@ -223,6 +223,8 @@ function home() {
       'Карточки', h('small', null, S.settings.size + ' штук · блоки «слово + предлог»')),
     countType('write') ? h('button', {class: 'big alt', 'data-role': 'write', onclick: function () { startSession('write'); }},
       'Написать', h('small', null, S.settings.size + ' штук · пишешь ответ по-итальянски')) : null,
+    countType('rcard') ? h('button', {class: 'big alt', 'data-role': 'reverse', onclick: function () { startSession('rcard'); }},
+      'Узнать', h('small', null, S.settings.size + ' штук · итальянское слово → переводишь про себя')) : null,
     rev ? h('button', {class: 'big alt', 'data-role': 'review', onclick: startReview},
       'Разбор недели', h('small', null, 'ошибки за 7 дней · пунктов: ' + rev)) : null,
     dueCount ? h('div', {class: 'note'}, 'К повторению сегодня: ' + dueCount) : null,
@@ -238,7 +240,7 @@ function home() {
       h('button', {class: 'link', 'data-role': 'journal', onclick: function () { journalView(0); }}, 'Журнал для Obsidian'),
       h('button', {class: 'link', onclick: backupView}, 'Резервная копия'),
       h('button', {class: 'link', onclick: settingsView}, 'Настройки')),
-    h('footer', null, 'v' + VERSION + ' · вопросов: ' + countType('gap') + ' · карточек: ' + countType('card') + ' · написать: ' + countType('write'))
+    h('footer', null, 'v' + VERSION + ' · вопросов: ' + countType('gap') + ' · карточек: ' + countType('card') + ' · написать: ' + countType('write') + (countType('rcard') ? ' · узнать: ' + countType('rcard') : ''))
   );
   show(root);
 }
@@ -430,7 +432,7 @@ function renderWrite(entry) {
 
 function finish() {
   var s = ses; ses = null;
-  S.sessions.push({d: today(), mode: s.mode === 'gap' ? 'quiz' : s.mode === 'card' ? 'cards' : s.mode === 'write' ? 'write' : 'review', n: s.total, ok: s.ok});
+  S.sessions.push({d: today(), mode: s.mode === 'gap' ? 'quiz' : s.mode === 'card' ? 'cards' : s.mode === 'write' ? 'write' : s.mode === 'rcard' ? 'reverse' : 'review', n: s.total, ok: s.ok});
   save();
   var uniq = [];
   s.wrong.forEach(function (x) { if (uniq.indexOf(x) < 0) uniq.push(x); });

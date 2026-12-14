@@ -21,6 +21,8 @@ E.TOPIC_LOW = {place: 'место', time: 'время', verb: 'глагол', ar
 E.TOPIC_KEYS = ['place', 'time', 'verb', 'art', 'other'];
 E.TYPES = ['gap', 'card', 'write'];      // gap — «вставь пропуск», card — карточка «слово + предлог», write — «напиши по-итальянски» (2.1)
 E.WRITE_SUFFIX = '~w';                   // пункт «написать», сделанный из карточки: ключ <packId>:<id карточки>~w (своя статистика)
+E.REVERSE_SUFFIX = '~r';                 // пункт «узнать» (2.2): та же карточка итальянской стороной вперёд, ключ <packId>:<id карточки>~r (своя статистика)
+// Вид «rcard» в пакете не бывает: его пункты делает buildCatalog из карточек с пометкой reverse.
 E.KEEP_DAYS = 180;                       // сколько дней хранить события и подходы
 E.ORIGINS = ['text', 'generated'];       // откуда пункт: из настоящего текста / сгенерирован
 E.CHECKS = ['none', 'auto'];             // проверен ли автоматически
@@ -84,6 +86,8 @@ E.validatePack = function (p) {
       if (x.hint !== undefined && typeof x.hint !== 'string') err.push(w + 'hint должен быть строкой');
     } else {
       if (!isStr(x.front) || !isStr(x.back) || !isStr(x.example)) err.push(w + 'пустое поле front/back/example');
+      if (x.write !== undefined && typeof x.write !== 'boolean') err.push(w + 'write должен быть true/false');
+      if (x.reverse !== undefined && typeof x.reverse !== 'boolean') err.push(w + 'reverse должен быть true/false');
     }
   });
   return err;
@@ -103,9 +107,17 @@ E.writeFromCard = function (x) {
   var answers = [];
   main.concat(alt).forEach(function (a) { if (a && answers.map(E.normAnswer).indexOf(E.normAnswer(a)) < 0) answers.push(a); });
   if (!answers.length) answers = [x.back];
-  var it = {id: x.id + E.WRITE_SUFFIX, type: 'write', topic: x.topic, ru: x.front, answers: answers, example: x.example, retired: !!x.retired, fromCard: true, trust: x.trust};
+  // без пометки write пункт остаётся скрытым (retired): статистика, набранная в 2.1, сохраняется (решение Василия 14.12)
+  var it = {id: x.id + E.WRITE_SUFFIX, type: 'write', topic: x.topic, ru: x.front, answers: answers, example: x.example, retired: !!x.retired || x.write !== true, fromCard: true, trust: x.trust};
   if (notes.length) it.hint = notes.join('; ');
   return it;
+};
+
+/* Пункт «узнать» из карточки (2.2): итальянская сторона вперёд, русская — ответ; она переводит про себя и оценивает «знала / не знала».
+ * Только у карточек с пометкой reverse: true, остальные — скрытые (retired). */
+E.reverseFromCard = function (x) {
+  return {id: x.id + E.REVERSE_SUFFIX, type: 'rcard', topic: x.topic, front: x.back, back: x.front, example: x.example,
+    retired: !!x.retired || x.reverse !== true, fromCard: true, trust: x.trust};
 };
 
 /* Каталог: плоский список активных пакетов. Пункт получает key = packId:id.
@@ -128,9 +140,11 @@ E.buildCatalog = function (packs) {
     // Каждая карточка годится и для упражнения «написать»: отдельный пункт со своей статистикой (решение Василия 11.12, Д-404)
     p.items.forEach(function (x) {
       if (x.type !== 'card') return;
-      var w = E.writeFromCard(x);
-      var it = Object.assign(w, {key: pid + ':' + w.id, packId: pid});
-      cat.items.push(it); cat.byKey[it.key] = it;
+      // какая карточка идёт в «Написать» и в «Узнать» — пометки write / reverse у карточки (решение Василия 14.12)
+      [E.writeFromCard(x), E.reverseFromCard(x)].forEach(function (w) {
+        var it = Object.assign(w, {key: pid + ':' + w.id, packId: pid});
+        cat.items.push(it); cat.byKey[it.key] = it;
+      });
     });
   });
   return cat;
@@ -157,7 +171,7 @@ E.loadImportedPacks = function (storage) {
  * ОШИБКА — пункт исчез (удаление стирает статистику; вместо него retired: true), сменился type, изменился правильный ответ / обратная сторона карточки
  *          (значит, id переиспользован под другое содержание: нужен новый id).
  * ПРЕДУПРЕЖДЕНИЕ — изменился текст вопроса (q, ru) или лицевая сторона / пример карточки при том же ответе (допустимо для правки опечатки).
- * Разрешено без замечаний: поменять retired, topic, варианты ответа, пояснение. Это мои правила, не из источника. */
+ * Разрешено без замечаний: поменять retired, write, reverse, topic, варианты ответа, пояснение. Это мои правила, не из источника. */
 E.checkPackUpgrade = function (oldP, newP) {
   var errors = [], warnings = [], nm = {};
   newP.items.forEach(function (x) { nm[x.id] = x; });
@@ -284,7 +298,7 @@ E.isActive = function (state, it) {
 };
 
 /* Очередь подхода: сначала то, что пора повторять, потом новое, потом остальное по близости срока.
- * mode: 'gap' | 'card'. rand — функция [0,1) (для тестов можно подставить свою). */
+ * mode: 'gap' | 'card' | 'write' | 'rcard'. rand — функция [0,1) (для тестов можно подставить свою). */
 E.buildQueue = function (catalog, state, mode, today, rand) {
   rand = rand || Math.random;
   var size = state.settings.size, topic = state.settings.cat, pk = state.settings.pack || 'all';
@@ -603,7 +617,7 @@ E.fill = function (q, opt) {
  * даёт файл с тем же именем и заменяет прежний), поэтому в нём нет её собственных заметок: они остаются в «Журнал/ГГГГ-Wнн.md».
  * Поля Dataview: страничные — в YAML-шапке (week, sessions, answers, correct, acc, errors, lesson_errors); построчные — в конце строк списка в виде [ключ:: значение]. */
 E.JOURNAL_FOLDER = 'Итальянский/Журнал/Тренажёр';
-E.MODE_RU = {quiz: 'вопросы', cards: 'карточки', write: 'написать', review: 'разбор'};
+E.MODE_RU = {quiz: 'вопросы', cards: 'карточки', write: 'написать', reverse: 'узнать', review: 'разбор'};
 E.MAX_JOURNAL_ERRORS = 60;               // предел строк «ошибок недели» в одном файле (моё значение)
 
 /* Неделя ISO по смещению: 0 — текущая, -1 — прошлая и т. д. Возвращает {week, from (понедельник), to (воскресенье или сегодня для текущей недели), days}.
@@ -668,7 +682,7 @@ E.journalMd = function (catalog, state, range, exportedOn) {
       } else if (it.type === 'write') {
         line += 'Написать: «' + T(it.ru) + '» → Надо: «' + T(it.answers[0]) + '» · Было: ' + (r.ch == null || r.ch === '' ? 'не знала' : '«' + T(r.ch) + '»');
       } else {
-        line += 'Карточка: «' + T(it.front) + '» → «' + T(it.back) + '» · Пример: ' + T(it.example);
+        line += (it.type === 'rcard' ? 'Узнать' : 'Карточка') + ': «' + T(it.front) + '» → «' + T(it.back) + '» · Пример: ' + T(it.example);
       }
       o.push(line + ' [cat:: ' + E.TOPIC_LOW[r.cat] + '] [src:: тренажёр] [miss:: ' + r.miss + '] [day:: ' + r.lastD + ']');
     });
